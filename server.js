@@ -167,10 +167,7 @@ function saveState() {
         customParams:  s.customParams,
       };
     }
-    out.__global = {
-      schedule: { ...SCHEDULE },
-      calib:    { enabled: CALIB.enabled, regimeGate: CALIB.regimeGate, blend: CALIB.blend, minATR: CALIB.minATR },
-    };
+    out.__global = { invertSignal: INVERT_SIGNAL, tpAbsPrice: TP_ABS_PRICE, minEntryPrice: MIN_ENTRY_PRICE, dailyLossCap: REAL_DAILY_LOSS_CAP };
     fs.writeFileSync(STATE_FILE, JSON.stringify(out, null, 2));
   } catch (e) { console.error('[state] save error:', e.message); }
 }
@@ -206,18 +203,20 @@ function loadState() {
       }
       s.params = { ...s.params, ...(st.params ?? {}) };
       s.customEnabled = st.customEnabled ?? false;
-      s.customParams  = { ...s.def.defaults, ...(st.customParams ?? st.params ?? {}) };
+      s.customParams  = { ...s.def.defaults, ...(st.customParams ?? {}) };
       applyParams(s);
     }
-    const g = stored.__global;
-    if (g) {
-      if (g.schedule) Object.assign(SCHEDULE, g.schedule);
-      if (g.calib) {
-        if (typeof g.calib.enabled    === 'boolean') CALIB.enabled    = g.calib.enabled;
-        if (typeof g.calib.regimeGate === 'boolean') CALIB.regimeGate = g.calib.regimeGate;
-        if (typeof g.calib.blend      === 'number')  CALIB.blend      = g.calib.blend;
-        if ('minATR' in g.calib)                     CALIB.minATR     = g.calib.minATR;
-      }
+    if (stored.__global && typeof stored.__global.invertSignal === 'boolean') {
+      INVERT_SIGNAL = stored.__global.invertSignal;
+    }
+    if (stored.__global && isFinite(Number(stored.__global.tpAbsPrice))) {
+      TP_ABS_PRICE = Math.max(0.50, Math.min(0.99, Number(stored.__global.tpAbsPrice)));
+    }
+    if (stored.__global && isFinite(Number(stored.__global.minEntryPrice))) {
+      MIN_ENTRY_PRICE = Math.max(0.0, Math.min(0.50, Number(stored.__global.minEntryPrice)));
+    }
+    if (stored.__global && isFinite(Number(stored.__global.dailyLossCap))) {
+      REAL_DAILY_LOSS_CAP = Math.max(0.1, Math.min(10000, Number(stored.__global.dailyLossCap)));
     }
     console.log('[state] loaded');
   } catch (e) { console.error('[state] load error:', e.message); }
@@ -1049,94 +1048,6 @@ function sizingByKelly(balance, prob, price, kellyFrac, maxFrac) {
   return balance * fraction;
 }
 
-// ─── CALIBRATED-PROB / REGIME UPGRADE (4 правки) ──────────────────────────────
-// Включается одним флагом CALIB.enabled. Если false — поведение бота 1-в-1 как было.
-// Что меняет:
-//   1) Вероятность входа считается откалиброванной формулой Φ(ln(P/Popen)/(σ·√(T−t)))
-//      и смешивается с моментум-моделью → вход зависит от РЕАЛЬНОГО смещения цены.
-//   2) Остаток времени учитывается автоматически (через √(T−t)).
-//   3) Гейт по активным часам UTC (+ опц. по ATR) — не торгуем в мёртвые часы.
-//   4) Лог латентности: насколько уехала цена между решением и фактическим филлом.
-const CALIB = {
-  enabled:          true,    // ← мастер-выключатель. false = старая логика.
-  blend:            0.70,    // вес откалиброванной вероятности (0..1). 0 = только модель.
-  sigmaLookbackSec: 180,     // окно оценки σ из тиков
-  sigmaFloor:       3e-5,    // нижняя планка σ/с (защита от деления на ~0)
-  regimeGate:       true,    // торговать только в активные часы (ниже). false для демо 24/7.
-  activeHoursUTC:   [13,14,15,16,17,18,19,20,21],  // = 16:00–00:00 МСК (пик волатильности)
-  minATR:           null,    // опц.: минимальный ATR(60). null = выключено.
-  logLatency:       true,
-};
-const latencyStats = { n: 0, sumMs: 0, sumSlipC: 0 };
-
-// ── РАСПИСАНИЕ ТОРГОВЛИ (открытие новых сделок) ───────────────────────────────
-// Если включено — бот открывает сделки только в окне [startHourMSK, endHourMSK).
-// Выходы/закрытия по уже открытым позициям работают всегда. Поддержан переход
-// через полночь (например 22→6). Управляется с дашборда, переживает рестарт.
-const SCHEDULE = { enabled: false, startHourMSK: 14, endHourMSK: 24 };
-function scheduleAllowsOpen() {
-  if (!SCHEDULE.enabled) return true;
-  const hMSK = (new Date().getUTCHours() + 3) % 24;   // МСК = UTC+3
-  const a = SCHEDULE.startHourMSK, b = SCHEDULE.endHourMSK;
-  return a <= b ? (hMSK >= a && hMSK < b) : (hMSK >= a || hMSK < b);
-}
-
-function _erf(x) {
-  const t = 1 / (1 + 0.3275911 * Math.abs(x));
-  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
-  return x >= 0 ? y : -y;
-}
-function normCdf(z) { return 0.5 * (1 + _erf(z / Math.SQRT2)); }
-
-// σ за секунду из недавних тиков: sqrt( Σ(логдоходность²) / Σ(Δt сек) )
-function getSigmaPerSec(lookbackSec) {
-  const L = (lookbackSec || CALIB.sigmaLookbackSec) * 1000;
-  const now = Date.now();
-  const r = ticks.filter(t => now - t.time <= L);
-  if (r.length < 20) return null;
-  let sumv = 0, sumdt = 0, k = 0;
-  for (let i = 1; i < r.length; i++) {
-    const p0 = r[i - 1].price, p1 = r[i].price, dt = (r[i].time - r[i - 1].time) / 1000;
-    if (p0 > 0 && p1 > 0 && dt > 0) { const lr = Math.log(p1 / p0); sumv += lr * lr; sumdt += dt; k++; }
-  }
-  if (k < 10 || sumdt <= 0) return null;
-  return Math.max(CALIB.sigmaFloor, Math.sqrt(sumv / sumdt));
-}
-
-// Откалиброванная P(UP): насколько цена ушла от открытия свечи + сколько осталось времени.
-function calibratedProbUp(ctx) {
-  if (!CALIB.enabled || !ctx.openingBTC || !ctx.curBTC) return null;
-  const tl = ctx.msToEnd / 1000;
-  if (tl < 1) return ctx.curBTC > ctx.openingBTC ? 1 : (ctx.curBTC < ctx.openingBTC ? 0 : 0.5);
-  const sigma = getSigmaPerSec();
-  if (!sigma) return null;
-  return normCdf(Math.log(ctx.curBTC / ctx.openingBTC) / (sigma * Math.sqrt(tl)));
-}
-
-// Смесь откалиброванной вероятности с моментум-моделью (с откатом на модель).
-function blendProbUp(ctx) {
-  const model = ctx.sigP.prob;                 // P(UP) от predictPoly()
-  if (!CALIB.enabled) return { p: model, src: 'model' };
-  const cal = calibratedProbUp(ctx);
-  if (cal == null) return { p: model, src: 'model(fallback)' };
-  const w = CALIB.blend;
-  return { p: w * cal + (1 - w) * model, src: `calib${Math.round(w * 100)}` };
-}
-
-// Гейт по режиму: активные часы UTC и (опц.) минимальный ATR.
-function regimeOk() {
-  if (!CALIB.enabled || !CALIB.regimeGate) return true;
-  if (!CALIB.activeHoursUTC.includes(new Date().getUTCHours())) return false;
-  if (CALIB.minATR != null) { const a = getATR(60); if (a == null || a < CALIB.minATR) return false; }
-  return true;
-}
-
-// Активные параметры стратегии: базовые (def.defaults) или кастомные (с дашборда).
-// Движок всегда читает s.params — здесь мы просто пересобираем его при изменениях.
-function applyParams(s) {
-  s.params = s.customEnabled ? { ...s.def.defaults, ...s.customParams } : { ...s.def.defaults };
-}
-
 const STRAT_MOMENTUM = {
   id: 'momentum',
   name: 'Momentum / Trend',
@@ -1144,10 +1055,18 @@ const STRAT_MOMENTUM = {
   defaults: { minConf: 35, minEdge: 0.03, minTimeMs: 60000, tpPct: 0.50, slPct: 0.30, flipConf: 50, advMovePct: 0.25, kellyFrac: 0.25, maxFrac: 0.10 },
   shouldEnter(ctx, p) {
     if (ctx.sigP.dir === 'WAIT') return null;
-    if (!regimeOk()) return null;            // [правка 3] только активные часы / ATR
     if (ctx.sigP.conf < p.minConf) return null;
     if (ctx.msToEnd < p.minTimeMs) return null;
     if (ctx.polyUp === null) return null;
+
+    // Инверсия: торгуем ПРОТИВ модели — зеркалим направление и вероятность,
+    // дальше вся логика (цена/edge/сайзинг) работает для перевёрнутой стороны.
+    let dir  = ctx.sigP.dir;
+    let prob = ctx.sigP.prob;
+    if (INVERT_SIGNAL) {
+      dir  = dir === 'UP' ? 'DOWN' : 'UP';
+      prob = 1 - prob;
+    }
 
     // Normalize prices so UP + DOWN = 1.0.
     // Raw CLOB midpoints can sum to >1 (e.g. 82¢ + 19¢ = 101¢) due to
@@ -1157,17 +1076,13 @@ const STRAT_MOMENTUM = {
     const normUp  = ctx.polyUp  / rawSum;
     const normDn  = ctx.polyDn  / rawSum;
 
-    const polyPrice = ctx.sigP.dir === 'UP' ? normUp : normDn;
-    // [правки 1+2] Откалиброванная P(UP)=Φ(ln(P/Popen)/(σ·√(T−t))), смешанная с моделью.
-    // Вход теперь зависит от реального смещения цены и остатка времени, а не только
-    // от моментум-скора. При CALIB.enabled=false возвращается прежняя логика.
-    const pb        = blendProbUp(ctx);
-    const ourProb   = ctx.sigP.dir === 'UP' ? pb.p : (1 - pb.p);
+    const polyPrice = dir === 'UP' ? normUp : normDn;
+    const ourProb   = dir === 'UP' ? prob : (1 - prob);
+    // Порог минимальной цены входа: дешёвую сторону вживую не залить — пропускаем.
+    if (polyPrice < MIN_ENTRY_PRICE) return null;
     const edge      = ourProb - polyPrice;
     if (edge < p.minEdge) return null;
-    return { side: ctx.sigP.dir, polyPrice, ourProb, edge,
-             decidedAt: Date.now(), decidedPolyPrice: polyPrice,
-             info: `conf=${ctx.sigP.conf.toFixed(0)}% edge=+${(edge * 100).toFixed(1)}pp prob=${(ourProb*100).toFixed(0)}%[${pb.src}] (sum=${(rawSum*100).toFixed(1)}¢)` };
+    return { side: dir, polyPrice, ourProb, edge, info: `conf=${ctx.sigP.conf.toFixed(0)}% edge=+${(edge * 100).toFixed(1)}pp${INVERT_SIGNAL ? ' [INV]' : ''} (sum=${(rawSum*100).toFixed(1)}¢)` };
   },
   shouldExit(ctx, pos, p) {
     const curMid = pos.side === 'UP' ? ctx.polyUp : ctx.polyDn;
@@ -1203,7 +1118,7 @@ const REAL_MIN_PRICE         = 0.10;     // Skip if either side < 10¢ — marke
 const REAL_MAX_PRICE         = 0.90;     // Skip if our entry side > 90¢ — bad RR even when right
 const REAL_MIN_MS_TO_END     = 45_000;   // Need ≥45s left in window — else no time to play out
 const REAL_COOLDOWN_MS       = 20_000;   // Wait ≥20s after any real close before opening again
-const REAL_DAILY_LOSS_CAP    = parseFloat(process.env.REAL_DAILY_LOSS_CAP || '3');  // USD; -$3 default
+let REAL_DAILY_LOSS_CAP      = parseFloat(process.env.REAL_DAILY_LOSS_CAP || '3');  // USD; -$3 default
                                                                                     // After cap is hit, real autodisables until next UTC day
 
 // ── АБСОЛЮТНЫЙ TAKE-PROFIT ─────────────────────────────────────────────────────
@@ -1212,8 +1127,15 @@ const REAL_DAILY_LOSS_CAP    = parseFloat(process.env.REAL_DAILY_LOSS_CAP || '3'
 // SETTLE. Этот абсолютный потолок фиксирует прибыль при ЛЮБОМ входе, как только
 // цена дошла до уровня: выше апсайд мизерный (≤5¢), а риск разворота огромный.
 //   TP_ABS_PRICE=0.95 → фиксировать на 95¢ (по умолчанию). Можно 0.90–0.97.
-const TP_ABS_PRICE = Math.max(0.50, Math.min(0.99,
+let TP_ABS_PRICE = Math.max(0.50, Math.min(0.99,
   parseFloat(process.env.TP_ABS_PRICE || '0.95') || 0.95));
+
+// Минимальная цена входа: не заходим, если наша сторона дешевле этого порога.
+// Дешёвые токены на резком рывке вживую не заливаются (цена уже ушла), а demo
+// рисует фантомный филл по 1–20¢ с нереальными +1000%. Порог режет эти окна на
+// ОБЕИХ ветках (demo и real), чтобы статистика была сравнимой. Меняется с дашборда.
+let MIN_ENTRY_PRICE = Math.max(0.0, Math.min(0.50,
+  parseFloat(process.env.MIN_ENTRY_PRICE || '0.15') || 0.15));
 
 // ── MARKETABLE ENTRY (вход по рынку) ──────────────────────────────────────────
 // Раньше BUY ставился лимиткой ровно по цене входа. Если ask был выше — ордер
@@ -1227,6 +1149,17 @@ const TP_ABS_PRICE = Math.max(0.50, Math.min(0.99,
 const BUY_SLIPPAGE = Math.max(0, Math.min(0.20,
   parseFloat(process.env.BUY_SLIPPAGE || '0.05') || 0.05));
 
+// Активные параметры: база (def.defaults) или кастом (с дашборда), если включён.
+// Движок всегда читает s.params — здесь просто пересобираем его при изменениях.
+function applyParams(s) {
+  s.params = s.customEnabled ? { ...s.def.defaults, ...s.customParams } : { ...s.def.defaults };
+}
+
+// Инверсия сигнала: торгуем ПРОТИВ модели (UP↔DOWN). Переключается с дашборда
+// (/api/invert/toggle) и сохраняется в state. По умолчанию ВЫКЛ (обычный режим).
+let INVERT_SIGNAL = ['true', '1', 'yes', 'on']
+  .includes((process.env.INVERT_SIGNAL || 'false').toLowerCase().trim());
+
 function initStrategies() {
   for (const def of STRAT_DEFINITIONS) {
     STRATEGIES[def.id] = {
@@ -1236,8 +1169,8 @@ function initStrategies() {
       demo: { balance: 1000, peakBalance: 1000, open: null, log: [] },
       real: { balance: 1000, peakBalance: 1000, open: null, log: [] },
       params:       { ...def.defaults },
-      customEnabled: false,                 // false = база, true = кастом с дашборда
-      customParams:  { ...def.defaults },   // редактируемые значения
+      customEnabled: false,             // false = база (def.defaults), true = кастом с дашборда
+      customParams:  { ...def.defaults },// редактируемые значения для кастом-режима
       pendingReal:           false,    // true while a real BUY order is in-flight
       lastRealCloseTime:     0,        // epoch ms — for cooldown enforcement
       lastRealClosedWindow:  null,     // window slug of the last close — for per-window trade counter
@@ -1458,16 +1391,6 @@ function stratOpen(s, ctx, entry, acct, isReal) {
       acct.open.realOrderStatus = 'matched';
       acct.open.actualShares    = actualShares;
       saveState();
-      // [правка 4] Замер латентности: сколько прошло от решения до филла и
-      // насколько уехала цена шэра за это время. Если снос съедает edge —
-      // значит ~1с латентности убивает моментум-эдж (см. средние в логе).
-      if (CALIB.logLatency) {
-        const slipMs = Date.now() - (acct.open.entryTime || Date.now());
-        const livePx = entry.side === 'UP' ? poly.prices.up : poly.prices.down;
-        const slipC  = (livePx != null) ? (livePx - acct.open.polyEntryPrice) * 100 : null;
-        latencyStats.n++; latencyStats.sumMs += slipMs; if (slipC != null) latencyStats.sumSlipC += slipC;
-        console.log(`[latency] decision→fill ${slipMs}ms | снос цены ${slipC == null ? 'n/a' : slipC.toFixed(2) + '¢'} | avg ${Math.round(latencyStats.sumMs / latencyStats.n)}ms / ${(latencyStats.sumSlipC / latencyStats.n).toFixed(2)}¢ за ${latencyStats.n} сделок`);
-      }
       sendTg(
         `🔵 <b>ОТКРЫТА</b> — ${entry.side}\n` +
         `Стратегия: <i>${_tgEsc(s.def.id)}</i>\n` +
@@ -1852,7 +1775,6 @@ function processAccount(s, ctx, acct, isReal) {
     if (exit && exit.exitPrice !== null) stratClose(s, ctx, exit.reason, exit.exitPrice, acct, isReal);
   } else {
     if (ctx.polyUp === null) return;
-    if (!scheduleAllowsOpen()) return;   // расписание: вне окна новые сделки не открываем
     const entry = s.def.shouldEnter(ctx, s.params);
     if (entry) stratOpen(s, ctx, entry, acct, isReal);
   }
@@ -2014,8 +1936,8 @@ function buildSnapshot() {
       real:        accountSummary(s.real),
       pendingReal: s.pendingReal,
       customEnabled: s.customEnabled,
+      customParams:  s.customParams,
       params:        s.params,
-      defaults:      s.def.defaults,
     };
   }
 
@@ -2049,23 +1971,7 @@ function buildSnapshot() {
       wallet:   polyWallet?.address ?? null,
       balance:  realBalance,
     },
-    calib: {
-      enabled:    CALIB.enabled,
-      regimeGate: CALIB.regimeGate,
-      blend:      CALIB.blend,
-      minATR:     CALIB.minATR,
-      latency:    latencyStats.n ? {
-        n:        latencyStats.n,
-        avgMs:    Math.round(latencyStats.sumMs / latencyStats.n),
-        avgSlipC: +(latencyStats.sumSlipC / latencyStats.n).toFixed(2),
-      } : null,
-    },
-    schedule: {
-      enabled:      SCHEDULE.enabled,
-      startHourMSK: SCHEDULE.startHourMSK,
-      endHourMSK:   SCHEDULE.endHourMSK,
-      allowedNow:   scheduleAllowsOpen(),
-    },
+    config: { invertSignal: INVERT_SIGNAL, tpAbsPrice: TP_ABS_PRICE, minEntryPrice: MIN_ENTRY_PRICE, dailyLossCap: REAL_DAILY_LOSS_CAP },
   };
 }
 
@@ -2085,6 +1991,72 @@ app.get('/events', (req, res) => {
 
 // API: get state
 app.get('/api/state', (_, res) => res.json(buildSnapshot()));
+
+// ── НАСТРОЙКИ СТРАТЕГИИ (редактируются с дашборда, применяются на лету) ───────
+// Список редактируемых параметров стратегии.
+const PARAM_KEYS = ['minConf','minEdge','minTimeMs','tpPct','slPct','flipConf','advMovePct','kellyFrac','maxFrac'];
+
+// Установить кастомные параметры. ВАЖНО: значения коэрсятся через Number(), так
+// что строки из инпутов ("0.25") тоже принимаются — это и была причина, по
+// которой в тестовом боте «сохранение ничего не делало» (там был typeof===number).
+app.post('/api/strategy/:id/params', (req, res) => {
+  const s = STRATEGIES[req.params.id];
+  if (!s) return res.status(404).json({ error: 'not found' });
+  const b = req.body || {};
+  const applied = {};
+  for (const k of PARAM_KEYS) {
+    if (b[k] === undefined || b[k] === null || b[k] === '') continue;
+    const v = Number(b[k]);
+    if (Number.isFinite(v)) { s.customParams[k] = v; applied[k] = v; }
+  }
+  applyParams(s);
+  // tpAbsPrice — глобальный потолок TP (не per-strategy), принимаем здесь же
+  if (b.tpAbsPrice !== undefined && b.tpAbsPrice !== null && b.tpAbsPrice !== '') {
+    const t = Number(b.tpAbsPrice);
+    if (Number.isFinite(t)) { TP_ABS_PRICE = Math.max(0.50, Math.min(0.99, t)); applied.tpAbsPrice = TP_ABS_PRICE; }
+  }
+  if (b.minEntryPrice !== undefined && b.minEntryPrice !== null && b.minEntryPrice !== '') {
+    const t = Number(b.minEntryPrice);
+    if (Number.isFinite(t)) { MIN_ENTRY_PRICE = Math.max(0.0, Math.min(0.50, t)); applied.minEntryPrice = MIN_ENTRY_PRICE; }
+  }
+  if (b.dailyLossCap !== undefined && b.dailyLossCap !== null && b.dailyLossCap !== '') {
+    const t = Number(b.dailyLossCap);
+    if (Number.isFinite(t)) { REAL_DAILY_LOSS_CAP = Math.max(0.1, Math.min(10000, t)); applied.dailyLossCap = REAL_DAILY_LOSS_CAP; }
+  }
+  saveState();
+  console.log(`[params] ${req.params.id} updated`, applied);
+  res.json({ ok: true, customEnabled: s.customEnabled, customParams: s.customParams, params: s.params, tpAbsPrice: TP_ABS_PRICE, minEntryPrice: MIN_ENTRY_PRICE, dailyLossCap: REAL_DAILY_LOSS_CAP });
+});
+
+// Включить/выключить кастом-режим (база ↔ кастом).
+app.post('/api/strategy/:id/custom/toggle', (req, res) => {
+  const s = STRATEGIES[req.params.id];
+  if (!s) return res.status(404).json({ error: 'not found' });
+  s.customEnabled = typeof (req.body || {}).enabled === 'boolean' ? req.body.enabled : !s.customEnabled;
+  applyParams(s);
+  saveState();
+  console.log(`[params] ${req.params.id} custom → ${s.customEnabled ? 'ON' : 'OFF'}`);
+  res.json({ ok: true, customEnabled: s.customEnabled, params: s.params });
+});
+
+// Сбросить кастомные параметры к базовым.
+app.post('/api/strategy/:id/params/reset', (req, res) => {
+  const s = STRATEGIES[req.params.id];
+  if (!s) return res.status(404).json({ error: 'not found' });
+  s.customParams = { ...s.def.defaults };
+  applyParams(s);
+  saveState();
+  console.log(`[params] ${req.params.id} reset to defaults`);
+  res.json({ ok: true, customEnabled: s.customEnabled, customParams: s.customParams, params: s.params });
+});
+
+// Переключить инверсию сигнала (база ↔ наоборот). Глобально для всех стратегий.
+app.post('/api/invert/toggle', (req, res) => {
+  INVERT_SIGNAL = typeof (req.body || {}).enabled === 'boolean' ? req.body.enabled : !INVERT_SIGNAL;
+  saveState();
+  console.warn(`[config] INVERT_SIGNAL → ${INVERT_SIGNAL ? 'ON (торгуем ПРОТИВ сигнала)' : 'OFF (обычный режим)'}`);
+  res.json({ ok: true, invertSignal: INVERT_SIGNAL });
+});
 
 // API: toggle strategy demo account (backward-compat shortcut)
 app.post('/api/strategy/:id/toggle', (req, res) => {
@@ -2114,67 +2086,6 @@ app.post('/api/strategy/:id/real/toggle', (req, res) => {
   saveState();
   console.log(`[strategy] ${req.params.id} real → ${s.realEnabled ? 'ON' : 'OFF'}`);
   res.json({ id: req.params.id, realEnabled: s.realEnabled });
-});
-
-// ── API: переключатели апгрейда CALIB (калиброванная вероятность + гейт по часам) ──
-// Состояние живёт в памяти; при рестарте бот стартует со значений из блока CALIB.
-app.post('/api/calib/toggle', (req, res) => {
-  CALIB.enabled = !CALIB.enabled;
-  console.log(`[calib] enabled → ${CALIB.enabled ? 'ON' : 'OFF'}`);
-  res.json({ enabled: CALIB.enabled });
-});
-app.post('/api/calib/regime/toggle', (req, res) => {
-  CALIB.regimeGate = !CALIB.regimeGate;
-  console.log(`[calib] regimeGate → ${CALIB.regimeGate ? 'ON' : 'OFF'}`);
-  res.json({ regimeGate: CALIB.regimeGate });
-});
-app.post('/api/calib', (req, res) => {
-  const { enabled, regimeGate, blend, minATR } = req.body || {};
-  if (typeof enabled === 'boolean')    CALIB.enabled    = enabled;
-  if (typeof regimeGate === 'boolean') CALIB.regimeGate = regimeGate;
-  if (typeof blend === 'number')       CALIB.blend      = Math.max(0, Math.min(1, blend));
-  if (minATR === null || typeof minATR === 'number') CALIB.minATR = minATR;
-  saveState();
-  console.log(`[calib] set enabled=${CALIB.enabled} regime=${CALIB.regimeGate} blend=${CALIB.blend} minATR=${CALIB.minATR}`);
-  res.json({ enabled: CALIB.enabled, regimeGate: CALIB.regimeGate, blend: CALIB.blend, minATR: CALIB.minATR });
-});
-
-// ── API: кастом-параметры стратегии (база ⇄ кастом, редактирование, сброс) ──
-app.post('/api/strategy/:id/custom/toggle', (req, res) => {
-  const s = STRATEGIES[req.params.id];
-  if (!s) return res.status(404).json({ error: 'not found' });
-  s.customEnabled = !s.customEnabled;
-  applyParams(s); saveState();
-  console.log(`[params] ${req.params.id} custom → ${s.customEnabled ? 'ON' : 'OFF'}`);
-  res.json({ customEnabled: s.customEnabled, params: s.params });
-});
-app.post('/api/strategy/:id/params', (req, res) => {
-  const s = STRATEGIES[req.params.id];
-  if (!s) return res.status(404).json({ error: 'not found' });
-  const allow = ['minConf','minEdge','minTimeMs','tpPct','slPct','flipConf','advMovePct','kellyFrac','maxFrac'];
-  const b = req.body || {};
-  for (const k of allow) if (typeof b[k] === 'number' && isFinite(b[k])) s.customParams[k] = b[k];
-  applyParams(s); saveState();
-  console.log(`[params] ${req.params.id} updated`, s.customParams);
-  res.json({ customEnabled: s.customEnabled, customParams: s.customParams, params: s.params });
-});
-app.post('/api/strategy/:id/params/reset', (req, res) => {
-  const s = STRATEGIES[req.params.id];
-  if (!s) return res.status(404).json({ error: 'not found' });
-  s.customParams = { ...s.def.defaults };
-  applyParams(s); saveState();
-  res.json({ customParams: s.customParams, params: s.params });
-});
-
-// ── API: расписание торговли ──
-app.post('/api/schedule', (req, res) => {
-  const b = req.body || {};
-  if (typeof b.enabled === 'boolean')      SCHEDULE.enabled      = b.enabled;
-  if (typeof b.startHourMSK === 'number')  SCHEDULE.startHourMSK = Math.max(0, Math.min(24, Math.floor(b.startHourMSK)));
-  if (typeof b.endHourMSK === 'number')    SCHEDULE.endHourMSK   = Math.max(0, Math.min(24, Math.floor(b.endHourMSK)));
-  saveState();
-  console.log(`[schedule] enabled=${SCHEDULE.enabled} ${SCHEDULE.startHourMSK}-${SCHEDULE.endHourMSK} МСК`);
-  res.json({ ...SCHEDULE, allowedNow: scheduleAllowsOpen() });
 });
 
 // API: reset DEMO account (backward-compat shortcut)

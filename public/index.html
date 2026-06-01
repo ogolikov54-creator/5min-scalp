@@ -250,21 +250,6 @@ body::before {
 .toggle-btn.off { color: var(--tx3); border-color: var(--bd); }
 .toggle-btn:hover { opacity: .8; }
 .toggle-btn:disabled { opacity: .35; cursor: not-allowed; }
-.cfg-wrap { border-bottom: 1px solid var(--bd); background: rgba(255,255,255,.015); }
-.cfg-wrap summary { cursor: pointer; padding: 8px 16px; font-size: 10px; letter-spacing: 1px; color: var(--tx2); list-style: none; user-select: none; }
-.cfg-wrap summary::-webkit-details-marker { display: none; }
-.cfg-wrap summary:hover { color: var(--tx); }
-.cfg-body { padding: 4px 16px 14px; }
-.cfg-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0; }
-.cfg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 8px; margin: 8px 0; }
-.cfg-field { display: flex; flex-direction: column; gap: 2px; }
-.cfg-field label { font-size: 9px; color: var(--tx3); }
-.cfg-input { background: #0d0d18; border: 1px solid var(--bd); color: var(--tx); border-radius: 5px; padding: 5px 7px; font-size: 12px; font-family: inherit; width: 100%; }
-.cfg-input:focus { outline: none; border-color: rgba(100,130,255,.5); }
-.cfg-input:disabled { opacity: .35; cursor: not-allowed; }
-.cfg-btn { font-size: 10px; padding: 5px 12px; border: 1px solid var(--bd); background: transparent; color: var(--tx2); border-radius: 5px; cursor: pointer; }
-.cfg-btn:hover { opacity: .8; }
-.cfg-sep { font-size: 9px; color: var(--tx3); letter-spacing: 1px; margin: 12px 0 2px; border-top: 1px solid var(--bd); padding-top: 10px; }
 
 .reset-btn {
   font-family: var(--mono);
@@ -519,64 +504,92 @@ table.log tr:hover td { background: var(--bg3); }
   <span id="real-usdc-bal" style="font-size:10px;color:var(--tx2);">—</span>
 </div>
 
-<!-- CALIB UPGRADE CONTROL -->
-<div id="calib-bar" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 16px;background:rgba(100,130,255,.06);border-top:1px solid rgba(100,130,255,.18);border-bottom:1px solid rgba(100,130,255,.18);">
-  <span style="font-size:10px;color:#7090ff;letter-spacing:1px;">⚙ КАЛИБР. ВЕРОЯТНОСТЬ</span>
-  <span style="font-size:10px;color:var(--tx3);">вход по Φ(смещение/√время), а не угадывание направления</span>
-  <button id="calib-toggle" class="toggle-btn off" onclick="toggleCalib()" style="margin-left:auto;">OFF</button>
-  <span style="font-size:10px;color:var(--tx3);">часы 16–00 МСК:</span>
-  <button id="calib-regime" class="toggle-btn off" onclick="toggleRegime()">OFF</button>
-  <span id="calib-latency" style="font-size:10px;color:var(--tx3);">латентность: —</span>
+<!-- STRATEGY CARDS -->
+<div class="strat-grid" id="strat-grid">
+  <!-- injected by JS -->
 </div>
 
-<!-- SETTINGS PANEL -->
-<details class="cfg-wrap" id="cfg-panel">
-  <summary>⚙ НАСТРОЙКИ — параметры стратегии и расписание (нажми, чтобы развернуть)</summary>
-  <div class="cfg-body">
+<!-- ⚙️ НАСТРОЙКИ СТРАТЕГИИ + ИНВЕРСИЯ -->
+<div style="padding:16px;background:var(--bg);border-top:1px solid var(--bd);">
+  <div onclick="document.getElementById('cfgBody').style.display = document.getElementById('cfgBody').style.display==='none'?'block':'none';" style="cursor:pointer;display:flex;align-items:center;gap:8px;margin-bottom:12px;">
+    <div class="lbl" style="margin-bottom:0;">⚙️ Настройки — параметры входа и режим торговли</div>
+    <span style="color:var(--tx3);font-size:10px;">(нажми, чтобы свернуть)</span>
+  </div>
 
-    <div class="cfg-row">
-      <span style="font-size:10px;color:var(--tx2);letter-spacing:1px;">ПАРАМЕТРЫ:</span>
-      <span style="font-size:10px;color:var(--tx3);">база (как сейчас)</span>
-      <button id="cfg-custom" class="toggle-btn off" onclick="toggleCustom()">КАСТОМ OFF</button>
-      <span id="cfg-mode-hint" style="font-size:10px;color:var(--tx3);">включи, чтобы редактировать значения ниже</span>
+  <div id="cfgBody">
+    <!-- РЕЖИМ: база / инверсия -->
+    <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px;padding:12px;background:var(--bg2);border:1px solid var(--bd);border-radius:8px;">
+      <div style="flex:1;min-width:220px;">
+        <div style="font-size:11px;color:var(--tx2);text-transform:uppercase;letter-spacing:.5px;">Режим направления</div>
+        <div id="invDesc" style="font-size:11px;color:var(--tx3);">обычный — торгуем ПО сигналу модели</div>
+      </div>
+      <button id="invBtn" class="cfg-btn" onclick="toggleInvert()" style="min-width:150px;">ИНВЕРСИЯ: OFF</button>
     </div>
 
-    <div class="cfg-grid">
+    <!-- АБСОЛЮТНЫЙ TP (глобальный, применяется всегда) -->
+    <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px;padding:12px;background:var(--bg2);border:1px solid var(--bd);border-radius:8px;">
+      <div style="flex:1;min-width:220px;">
+        <div style="font-size:11px;color:var(--tx2);text-transform:uppercase;letter-spacing:.5px;">Абсолютный Take Profit (¢)</div>
+        <div style="font-size:11px;color:var(--tx3);">фиксируем при любом входе, как только цена дошла. Применяется ВСЕГДА (не зависит от КАСТОМ).</div>
+      </div>
+      <input id="p-tpAbs" class="cfg-input" type="number" step="1" min="50" max="99" style="width:90px;flex:0 0 auto;">
+    </div>
+
+    <!-- МИН. ЦЕНА ВХОДА (глобальная, применяется всегда) -->
+    <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px;padding:12px;background:var(--bg2);border:1px solid var(--bd);border-radius:8px;">
+      <div style="flex:1;min-width:220px;">
+        <div style="font-size:11px;color:var(--tx2);text-transform:uppercase;letter-spacing:.5px;">Мин. цена входа (¢)</div>
+        <div style="font-size:11px;color:var(--tx3);">не входим дешевле — дешёвые рывки вживую не залить. Режет фантомы в demo. Применяется ВСЕГДА.</div>
+      </div>
+      <input id="p-minEntry" class="cfg-input" type="number" step="1" min="0" max="50" style="width:90px;flex:0 0 auto;">
+    </div>
+
+    <!-- ДНЕВНОЙ ЛИМИТ ПОТЕРЬ (реал, в $) -->
+    <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px;padding:12px;background:var(--bg2);border:1px solid var(--bd);border-radius:8px;">
+      <div style="flex:1;min-width:220px;">
+        <div style="font-size:11px;color:var(--tx2);text-transform:uppercase;letter-spacing:.5px;">Дневной лимит потерь ($)</div>
+        <div style="font-size:11px;color:var(--tx3);">реальная торговля авто-выключается на сутки при таком минусе за день (UTC). Только REAL.</div>
+      </div>
+      <input id="p-dailyLoss" class="cfg-input" type="number" step="0.5" min="0.1" style="width:90px;flex:0 0 auto;">
+    </div>
+
+    <!-- КАСТОМ ПАРАМЕТРЫ -->
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
+      <span style="font-size:11px;color:var(--tx2);text-transform:uppercase;letter-spacing:.5px;">Параметры:</span>
+      <span style="font-size:11px;color:var(--tx3);">база (как сейчас)</span>
+      <button id="customBtn" class="cfg-btn" onclick="toggleCustom()">КАСТОМ OFF</button>
+      <span id="customNote" style="font-size:11px;color:var(--tx3);"></span>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px;">
       <div class="cfg-field"><label>Edge мин. (pp) — порог выгоды</label><input id="p-minEdge" class="cfg-input" type="number" step="0.5"></div>
       <div class="cfg-field"><label>Уверенность мин. (%)</label><input id="p-minConf" class="cfg-input" type="number" step="1"></div>
-      <div class="cfg-field"><label>Take Profit (%)</label><input id="p-tpPct" class="cfg-input" type="number" step="5"></div>
-      <div class="cfg-field"><label>Stop Loss (%)</label><input id="p-slPct" class="cfg-input" type="number" step="5"></div>
+      <div class="cfg-field"><label>Take Profit (%)</label><input id="p-tpPct" class="cfg-input" type="number" step="5" oninput="_beNote()"></div>
+      <div class="cfg-field"><label>Stop Loss (%)</label><input id="p-slPct" class="cfg-input" type="number" step="5" oninput="_beNote()"></div>
       <div class="cfg-field"><label>Разворот: уверенность (%)</label><input id="p-flipConf" class="cfg-input" type="number" step="1"></div>
       <div class="cfg-field"><label>Adverse move BTC (%)</label><input id="p-advMovePct" class="cfg-input" type="number" step="0.05"></div>
       <div class="cfg-field"><label>Kelly доля (0–1)</label><input id="p-kellyFrac" class="cfg-input" type="number" step="0.05"></div>
       <div class="cfg-field"><label>Макс. доля баланса (%)</label><input id="p-maxFrac" class="cfg-input" type="number" step="1"></div>
       <div class="cfg-field"><label>Мин. время до конца (сек)</label><input id="p-minTimeSec" class="cfg-input" type="number" step="5"></div>
-      <div class="cfg-field"><label>Blend калибровки (0–1)</label><input id="p-blend" class="cfg-input" type="number" step="0.05"></div>
     </div>
-    <div class="cfg-row">
+
+    <div id="beNote" style="font-size:11px;color:#fa7;margin-bottom:10px;"></div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
       <button class="cfg-btn" onclick="saveParams()" style="border-color:rgba(0,232,122,.5);color:var(--up);">💾 Сохранить параметры</button>
       <button class="cfg-btn" onclick="resetParams()">↺ Сброс к базе</button>
+      <span id="cfgMsg" style="font-size:11px;color:var(--up);min-height:14px;"></span>
     </div>
-
-    <div class="cfg-sep">РАСПИСАНИЕ ТОРГОВЛИ (открытие сделок; выходы работают всегда)</div>
-    <div class="cfg-row">
-      <button id="cfg-sched" class="toggle-btn off" onclick="toggleSchedule()">РАСПИСАНИЕ OFF</button>
-      <span style="font-size:10px;color:var(--tx3);">торговать с</span>
-      <input id="s-start" class="cfg-input" type="number" min="0" max="24" step="1" style="width:64px;">
-      <span style="font-size:10px;color:var(--tx3);">до</span>
-      <input id="s-end" class="cfg-input" type="number" min="0" max="24" step="1" style="width:64px;">
-      <span style="font-size:10px;color:var(--tx3);">час МСК (например 14 → 24)</span>
-      <button class="cfg-btn" onclick="saveSchedule()" style="border-color:rgba(0,232,122,.5);color:var(--up);">💾 Сохранить</button>
-      <span id="cfg-sched-status" style="font-size:10px;color:var(--tx3);">—</span>
-    </div>
-
   </div>
-</details>
-
-<!-- STRATEGY CARDS -->
-<div class="strat-grid" id="strat-grid">
-  <!-- injected by JS -->
 </div>
+<style>
+  .cfg-btn{background:var(--bg2);border:1px solid var(--bd);color:var(--tx);border-radius:6px;padding:8px 14px;font-size:12px;cursor:pointer;font-family:inherit;}
+  .cfg-btn:active{opacity:.7;}
+  .cfg-btn.on{border-color:rgba(0,232,122,.6);color:var(--up);}
+  .cfg-btn.inv-on{border-color:rgba(224,85,106,.7);color:#e0556a;}
+  .cfg-field label{display:block;font-size:10px;color:var(--tx3);margin-bottom:4px;}
+  .cfg-input{width:100%;background:var(--bg);border:1px solid var(--bd);color:var(--tx2);border-radius:6px;padding:7px 9px;font-size:13px;font-family:inherit;box-sizing:border-box;}
+  .cfg-input:focus{outline:none;border-color:rgba(0,232,122,.5);}
+</style>
 
 <!-- RECENT TRADES LOG -->
 <div style="padding:16px 16px 0;background:var(--bg);border-top:1px solid var(--bd);">
@@ -777,25 +790,7 @@ function updateAll(d) {
 
   // Strategy cards
   updateStratCards(d.strats, d.poly, d.realTrading);
-
-  // CALIB upgrade controls
-  if (d.calib) {
-    const cb = $('calib-toggle');
-    cb.textContent = d.calib.enabled ? 'ON' : 'OFF';
-    cb.style.color = d.calib.enabled ? '#7090ff' : '';
-    cb.style.borderColor = d.calib.enabled ? 'rgba(100,130,255,.5)' : '';
-    const rb = $('calib-regime');
-    rb.textContent = d.calib.regimeGate ? 'ON' : 'OFF';
-    rb.disabled = !d.calib.enabled;
-    rb.style.color = d.calib.regimeGate ? 'var(--up)' : '';
-    rb.style.borderColor = d.calib.regimeGate ? 'rgba(0,232,122,.5)' : '';
-    $('calib-latency').textContent = d.calib.latency
-      ? `латентность: ${d.calib.latency.avgMs}мс / снос ${d.calib.latency.avgSlipC}¢ (${d.calib.latency.n})`
-      : 'латентность: —';
-  }
-
-  // Settings panel (params + schedule)
-  updateSettingsPanel(d);
+  updateConfigPanel(d);
 
   // Combined log
   updateLog(d.strats);
@@ -972,6 +967,98 @@ function updateLog(strats) {
 }
 
 // ─── ACTIONS ─────────────────────────────────────────────────────────────────
+// ── НАСТРОЙКИ: заполнение из снапшота (не трогаем поле, пока его редактируют) ──
+const MOM = 'momentum';
+// Поля, которые пользователь начал редактировать — их НЕ перетираем из снапшота
+// (иначе значение откатывается через секунду при следующем SSE-тике).
+const _dirty = new Set();
+document.addEventListener('input', e => {
+  if (e.target && e.target.classList && e.target.classList.contains('cfg-input')) _dirty.add(e.target.id);
+});
+function _setIfBlur(id, val) {
+  const el = $(id);
+  if (el && document.activeElement !== el && !_dirty.has(id)) el.value = val;
+}
+function _beNote() {
+  const tp = +$('p-tpPct').value, sl = +$('p-slPct').value;
+  $('beNote').textContent = (tp && sl) ? `Безубыток по винрейту: ${(sl/(tp+sl)*100).toFixed(1)}%  (SL/(TP+SL))` : '';
+}
+function updateConfigPanel(d) {
+  // режим инверсии
+  const inv = !!(d.config && d.config.invertSignal);
+  const ib = $('invBtn');
+  if (ib) {
+    ib.textContent = inv ? 'ИНВЕРСИЯ: ON' : 'ИНВЕРСИЯ: OFF';
+    ib.className = 'cfg-btn ' + (inv ? 'inv-on' : '');
+    $('invDesc').textContent = inv
+      ? 'инверсия — торгуем ПРОТИВ сигнала (UP↔DOWN)'
+      : 'обычный — торгуем ПО сигналу модели';
+  }
+  if (d.config && isFinite(d.config.tpAbsPrice)) _setIfBlur('p-tpAbs', Math.round(d.config.tpAbsPrice * 100));
+  if (d.config && isFinite(d.config.minEntryPrice)) _setIfBlur('p-minEntry', Math.round(d.config.minEntryPrice * 100));
+  if (d.config && isFinite(d.config.dailyLossCap)) _setIfBlur('p-dailyLoss', d.config.dailyLossCap);
+  // кастом-режим
+  const s = d.strats && d.strats[MOM];
+  if (!s) return;
+  const cb = $('customBtn');
+  cb.textContent = s.customEnabled ? 'КАСТОМ ON' : 'КАСТОМ OFF';
+  cb.className = 'cfg-btn ' + (s.customEnabled ? 'on' : '');
+  $('customNote').textContent = s.customEnabled ? 'кастом включён — значения применяются' : 'выключено — работают базовые';
+  // показываем то, что РЕДАКТИРУЕМ (customParams), а не активные — чтобы правки не «прыгали»
+  const p = s.customParams || s.params; if (!p) return;
+  _setIfBlur('p-minEdge',    (p.minEdge * 100).toFixed(1));
+  _setIfBlur('p-minConf',    p.minConf);
+  _setIfBlur('p-tpPct',      (p.tpPct * 100).toFixed(0));
+  _setIfBlur('p-slPct',      (p.slPct * 100).toFixed(0));
+  _setIfBlur('p-flipConf',   p.flipConf);
+  _setIfBlur('p-advMovePct', p.advMovePct);
+  _setIfBlur('p-kellyFrac',  p.kellyFrac);
+  _setIfBlur('p-maxFrac',    (p.maxFrac * 100).toFixed(0));
+  _setIfBlur('p-minTimeSec', Math.round(p.minTimeMs / 1000));
+  _beNote();
+}
+async function toggleInvert() {
+  $('cfgMsg').textContent = '...';
+  const r = await (await fetch('/api/invert/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+  $('cfgMsg').textContent = '✅ Инверсия ' + (r.invertSignal ? 'ВКЛ — торгуем против сигнала' : 'ВЫКЛ — обычный режим');
+}
+async function toggleCustom() {
+  $('cfgMsg').textContent = '...';
+  const r = await (await fetch(`/api/strategy/${MOM}/custom/toggle`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+  $('cfgMsg').textContent = '✅ Кастом ' + (r.customEnabled ? 'ВКЛ' : 'ВЫКЛ');
+}
+async function resetParams() {
+  $('cfgMsg').textContent = '...';
+  await fetch(`/api/strategy/${MOM}/params/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  _dirty.clear(); // сброшено — поля подтянут базовые значения
+  $('cfgMsg').textContent = '✅ Сброшено к базе (50/30 и т.д.)';
+}
+async function saveParams() {
+  const num = id => parseFloat($(id).value);
+  const body = {
+    minEdge:    num('p-minEdge') / 100,
+    minConf:    num('p-minConf'),
+    tpPct:      num('p-tpPct') / 100,
+    slPct:      num('p-slPct') / 100,
+    flipConf:   num('p-flipConf'),
+    advMovePct: num('p-advMovePct'),
+    kellyFrac:  num('p-kellyFrac'),
+    maxFrac:    num('p-maxFrac') / 100,
+    minTimeMs:  num('p-minTimeSec') * 1000,
+    tpAbsPrice: num('p-tpAbs') / 100,
+    minEntryPrice: num('p-minEntry') / 100,
+    dailyLossCap: num('p-dailyLoss'),
+  };
+  for (const k in body) if (!isFinite(body[k])) delete body[k];
+  $('cfgMsg').textContent = '...';
+  const r = await (await fetch(`/api/strategy/${MOM}/params`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+  if (r.ok) {
+    _dirty.clear(); // сохранено — снимаем защиту, поля синхронизируются с сервером
+    const be = (r.params.slPct/(r.params.tpPct+r.params.slPct)*100).toFixed(1);
+    $('cfgMsg').textContent = `✅ Сохранено · TP ${Math.round(r.params.tpPct*100)}% / SL ${Math.round(r.params.slPct*100)}% · абс.TP ${Math.round((r.tpAbsPrice||0)*100)}¢ · мин.вход ${Math.round((r.minEntryPrice||0)*100)}¢ · лимит -$${(r.dailyLossCap||0)} · безубыток ${be}%` + (r.customEnabled ? '' : ' (включи КАСТОМ для TP/SL!)');
+  } else $('cfgMsg').textContent = 'Ошибка сохранения';
+}
+
 async function toggleAcct(id, mode) {
   await fetch(`/api/strategy/${id}/${mode}/toggle`, { method: 'POST' });
 }
@@ -986,81 +1073,6 @@ async function resetAcct(id, mode) {
 
 // backward-compat (если где-то вызываются старые кнопки)
 async function toggleStrat(id) { await toggleAcct(id, 'demo'); }
-
-async function toggleCalib()  { await fetch('/api/calib/toggle',        { method: 'POST' }); }
-async function toggleRegime() { await fetch('/api/calib/regime/toggle', { method: 'POST' }); }
-
-// ─── SETTINGS PANEL (params + schedule) ───────────────────────────────────────
-const MOM = 'momentum';
-function _setIfBlur(id, val) { const el = $(id); if (el && document.activeElement !== el) el.value = val; }
-const _PARAM_INPUTS = ['p-minEdge','p-minConf','p-tpPct','p-slPct','p-flipConf','p-advMovePct','p-kellyFrac','p-maxFrac','p-minTimeSec'];
-
-function updateSettingsPanel(d) {
-  const s = d.strats && d.strats[MOM];
-  if (s) {
-    const custom = !!s.customEnabled;
-    const cb = $('cfg-custom');
-    cb.textContent = custom ? 'КАСТОМ ON' : 'КАСТОМ OFF';
-    cb.style.color = custom ? 'var(--up)' : '';
-    cb.style.borderColor = custom ? 'rgba(0,232,122,.5)' : '';
-    $('cfg-mode-hint').textContent = custom ? 'кастом включён — значения применяются' : 'включи, чтобы редактировать значения ниже';
-    const p = s.params || s.defaults || {};
-    _setIfBlur('p-minEdge',    (p.minEdge * 100).toFixed(1));
-    _setIfBlur('p-minConf',    p.minConf);
-    _setIfBlur('p-tpPct',      (p.tpPct * 100).toFixed(0));
-    _setIfBlur('p-slPct',      (p.slPct * 100).toFixed(0));
-    _setIfBlur('p-flipConf',   p.flipConf);
-    _setIfBlur('p-advMovePct', p.advMovePct);
-    _setIfBlur('p-kellyFrac',  p.kellyFrac);
-    _setIfBlur('p-maxFrac',    (p.maxFrac * 100).toFixed(0));
-    _setIfBlur('p-minTimeSec', Math.round(p.minTimeMs / 1000));
-    for (const id of _PARAM_INPUTS) $(id).disabled = !custom;
-  }
-  if (d.calib) _setIfBlur('p-blend', d.calib.blend);
-  if (d.schedule) {
-    const sc = d.schedule;
-    const tb = $('cfg-sched');
-    tb.textContent = sc.enabled ? 'РАСПИСАНИЕ ON' : 'РАСПИСАНИЕ OFF';
-    tb.style.color = sc.enabled ? 'var(--up)' : '';
-    tb.style.borderColor = sc.enabled ? 'rgba(0,232,122,.5)' : '';
-    _setIfBlur('s-start', sc.startHourMSK);
-    _setIfBlur('s-end',   sc.endHourMSK);
-    const st = $('cfg-sched-status');
-    st.textContent = !sc.enabled ? 'расписание выключено — торгует 24/7'
-                   : (sc.allowedNow ? '● сейчас торговля разрешена' : '● сейчас пауза (вне окна)');
-    st.style.color = !sc.enabled ? 'var(--tx3)' : (sc.allowedNow ? 'var(--up)' : 'var(--warn)');
-  }
-}
-
-async function toggleCustom()  { await fetch(`/api/strategy/${MOM}/custom/toggle`, { method: 'POST' }); }
-async function resetParams()   { await fetch(`/api/strategy/${MOM}/params/reset`,  { method: 'POST' }); }
-async function saveParams() {
-  const num = id => parseFloat($(id).value);
-  const body = {
-    minEdge:    num('p-minEdge') / 100,
-    minConf:    num('p-minConf'),
-    tpPct:      num('p-tpPct') / 100,
-    slPct:      num('p-slPct') / 100,
-    flipConf:   num('p-flipConf'),
-    advMovePct: num('p-advMovePct'),
-    kellyFrac:  num('p-kellyFrac'),
-    maxFrac:    num('p-maxFrac') / 100,
-    minTimeMs:  num('p-minTimeSec') * 1000,
-  };
-  for (const k in body) if (!isFinite(body[k])) delete body[k];
-  await fetch(`/api/strategy/${MOM}/params`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const blend = num('p-blend');
-  if (isFinite(blend)) await fetch('/api/calib', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ blend }) });
-}
-async function toggleSchedule() {
-  const turnOn = !$('cfg-sched').textContent.includes('ON');
-  await fetch('/api/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: turnOn }) });
-}
-async function saveSchedule() {
-  const body = { startHourMSK: parseInt($('s-start').value, 10), endHourMSK: parseInt($('s-end').value, 10) };
-  for (const k in body) if (!Number.isFinite(body[k])) delete body[k];
-  await fetch('/api/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-}
 async function resetStrat(id)  { await resetAcct(id, 'demo'); }
 </script>
 </body>
